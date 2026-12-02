@@ -2,7 +2,7 @@
 
 This tool imports metadata from mmCIF files into new metadata-only files or into existing models. It uses the gemmi library, with automatic method detection and method-specific CSV specification files.
 
-**Current version:** 0.5.12 — see [CHANGELOG](CHANGELOG.md) for release notes.
+**Current version:** 0.5.13 — see [CHANGELOG](CHANGELOG.md) for release notes.
 
 **Protein Data Bank in Europe (PDBe)** · [pdbe.org](https://www.ebi.ac.uk/pdbe)
 
@@ -46,7 +46,7 @@ pip install -r requirements-notebook.txt
 ## Usage
 
 ```bash
-mmcif-metadata-import <input_file> [--xray] [--xray_serial] [--em] [--nmr] [--macromolecules] [--citation] [--authors] [--funding] [--keywords] [-o output_file] [--merge_to_file target_file] [--overwrite-existing] [--log] [--no-macromolecule-safeguards] [--ignore-em-submethod-mismatch] [--reference-em-reconstruction-method METHOD] [--merge-target-em-reconstruction-method METHOD]
+mmcif-metadata-import <input_file> [--xray] [--xray_serial] [--ec] [--em] [--nmr] [--macromolecules] [--citation] [--authors] [--funding] [--keywords] [-o output_file] [--merge_to_file target_file] [--overwrite-existing] [--log] [--no-macromolecule-safeguards] [--ignore-em-submethod-mismatch] [--reference-em-reconstruction-method METHOD] [--merge-target-em-reconstruction-method METHOD]
 ```
 
 ### Arguments
@@ -54,6 +54,7 @@ mmcif-metadata-import <input_file> [--xray] [--xray_serial] [--em] [--nmr] [--ma
 - `input_file`: Input mmCIF file (supports `.cif` and `.cif.V[ordinal]` extensions)
 - `--xray`: Optional flag to include X-ray specific categories from specs/XRAY.csv
 - `--xray_serial`: Optional flag to include X-ray serial specific categories from specs/XRAY_SERIAL.csv
+- `--ec`: Optional flag to include electron crystallography specific categories from specs/EC.csv (X-ray set plus EC-only categories)
 - `--em`: Optional flag to include electron microscopy specific categories from specs/EM.csv
 - `--nmr`: Optional flag to include NMR specific categories from specs/NMR.csv
 - `--macromolecules`: Optional flag to include macromolecules categories from specs/MACROMOLECULES.csv. When used **together with** `--merge_to_file`, the tool runs **reference-vs-target safeguards** so macromolecule metadata is only merged if polymer chains align (see [Macromolecule merge safeguards](#macromolecule-merge-safeguards)).
@@ -95,6 +96,7 @@ If `--merge_to_file` is not provided, a new metadata file will be created as spe
 # Basic usage with method-specific files
 mmcif-metadata-import input.cif --xray
 mmcif-metadata-import input.cif --xray_serial
+mmcif-metadata-import input.cif --ec
 mmcif-metadata-import input.cif --em
 mmcif-metadata-import input.cif --nmr
 
@@ -112,7 +114,7 @@ mmcif-metadata-import input.cif --xray --citation --authors
 mmcif-metadata-import input.cif --nmr --funding --keywords
 
 # Multiple method-specific files
-mmcif-metadata-import input.cif --xray --xray_serial --em --nmr
+mmcif-metadata-import input.cif --xray --xray_serial --ec --em --nmr
 
 # All optional categories
 mmcif-metadata-import input.cif --macromolecules --citation --authors --funding --keywords
@@ -178,6 +180,7 @@ When **`--macromolecules`** and **`--merge_to_file`** are both set, the **refere
 The script automatically detects the source method (FROM) from the input mmCIF file based on:
 
 - **XRAY**: `exptl.method = "X-RAY DIFFRACTION"`
+- **EC**: `exptl.method = "ELECTRON CRYSTALLOGRAPHY"`
 - **NMR**: `exptl.method = "SOLUTION NMR"`
 - **EM_MAP_ONLY**: `exptl.method = "ELECTRON MICROSCOPY"` + `database_2.database_id` contains "WWPDB" and "EMDB"
 - **EM_MODEL_ONLY**: `exptl.method = "ELECTRON MICROSCOPY"` + `database_2.database_id` contains "WWPDB" and "PDB"
@@ -192,6 +195,7 @@ The script uses simplified method-specific CSV files:
 ### Method-Specific Files:
 - `specs/XRAY.csv` - X-ray crystallography specific categories
 - `specs/XRAY_SERIAL.csv` - X-ray serial specific categories
+- `specs/EC.csv` - Electron crystallography (same categories as XRAY.csv, plus `_pdbx_exptl_subtype`, `_pdbx_exptl_crystal_process`, `_pdbx_exptl_crystal_cryo_treatment`, `_pdbx_diffrn_ed`; missing categories on the reference are logged as not found, not errors)
 - `specs/EM.csv` - Electron microscopy specific categories  
 - `specs/NMR.csv` - Nuclear magnetic resonance specific categories
 

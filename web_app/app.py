@@ -107,6 +107,7 @@ def process():
         method_flags = {
             'xray': str(base_dir / 'specs' / 'XRAY.csv'),
             'xray_serial': str(base_dir / 'specs' / 'XRAY_SERIAL.csv'),
+            'ec': str(base_dir / 'specs' / 'EC.csv'),
             'em': str(base_dir / 'specs' / 'EM.csv'),
             'nmr': str(base_dir / 'specs' / 'NMR.csv')
         }
@@ -157,6 +158,7 @@ def process():
                     expected_methods = {
                         'xray': ['XRAY'],
                         'xray_serial': ['XRAY'],
+                        'ec': ['EC'],
                         'em': ['EM_MAP_MODEL', 'EM_MAP_ONLY', 'EM_MODEL_ONLY'],
                         'nmr': ['NMR']
                     }

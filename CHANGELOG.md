@@ -6,6 +6,11 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.5.13] - 2026-12-02
+
+### Added
+- **Electron crystallography (`--ec` / `specs/EC.csv`):** detect `_exptl.method = "ELECTRON CRYSTALLOGRAPHY"` as method code **`EC`**. Spec includes all `XRAY.csv` categories plus `_pdbx_exptl_subtype`, `_pdbx_exptl_crystal_process`, `_pdbx_exptl_crystal_cryo_treatment`, and `_pdbx_diffrn_ed`. Categories absent from the reference are listed as not found in the log and do not fail the import. Authors resolve to `AUTHORS_DEFAULT.csv` (same as X-ray; not EM author sets).
+
 ## [0.5.12] - 2026-10-21
 
 ### Changed

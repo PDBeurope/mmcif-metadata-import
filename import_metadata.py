@@ -187,7 +187,7 @@ def detect_method_from_input(doc):
     Detect the method FROM the input mmCIF file based on exptl.method and database_2.database_id.
     
     Returns:
-        str: The detected method (EM_MAP_MODEL, EM_MAP_ONLY, EM_MODEL_ONLY, NMR, XRAY)
+        str: The detected method (EM_MAP_MODEL, EM_MAP_ONLY, EM_MODEL_ONLY, NMR, XRAY, EC)
     """
     if len(doc) == 0:
         raise ValueError("No data blocks found in input file")
@@ -210,6 +210,10 @@ def detect_method_from_input(doc):
     # Check for XRAY
     if exptl_method == "X-RAY DIFFRACTION":
         return "XRAY"
+
+    # Check for electron crystallography (X-ray-like diffraction categories + EC-specific)
+    if exptl_method == "ELECTRON CRYSTALLOGRAPHY":
+        return "EC"
     
     # Check for NMR
     if exptl_method == "SOLUTION NMR":
@@ -1641,6 +1645,8 @@ def main():
                        help="Include X-ray specific categories from XRAY.csv")
     parser.add_argument("--xray_serial", action="store_true", 
                        help="Include X-ray serial specific categories from XRAY_SERIAL.csv")
+    parser.add_argument("--ec", action="store_true",
+                       help="Include electron crystallography specific categories from EC.csv")
     parser.add_argument("--em", action="store_true", 
                        help="Include electron microscopy specific categories from EM.csv")
     parser.add_argument("--nmr", action="store_true", 
@@ -1768,7 +1774,7 @@ def main():
     
     # Detect input file method for validation
     detected_method = None
-    if any([args.xray, args.xray_serial, args.em, args.nmr]):
+    if any([args.xray, args.xray_serial, args.ec, args.em, args.nmr]):
         # Only read the file if method-specific flags are used
         try:
             doc = gemmi.cif.read(args.input_file)
@@ -1782,6 +1788,7 @@ def main():
     method_specs = [
         (args.xray, "specs/XRAY.csv", "X-ray", "XRAY"),
         (args.xray_serial, "specs/XRAY_SERIAL.csv", "X-ray serial", "XRAY"),
+        (args.ec, "specs/EC.csv", "electron crystallography", "EC"),
         (args.em, "specs/EM.csv", "electron microscopy", ["EM_MAP_MODEL", "EM_MAP_ONLY", "EM_MODEL_ONLY"]),
         (args.nmr, "specs/NMR.csv", "NMR", "NMR")
     ]
@@ -1809,7 +1816,7 @@ def main():
     # Check if at least one specification file is provided
     if not spec_files and not any([args.macromolecules, args.citation, args.authors, args.funding, args.keywords]):
         print("Error: At least one specification file must be provided")
-        print("Use --xray, --xray_serial, --em, --nmr for method-specific files, or --macromolecules, --citation, --authors, --funding, --keywords for optional files")
+        print("Use --xray, --xray_serial, --ec, --em, --nmr for method-specific files, or --macromolecules, --citation, --authors, --funding, --keywords for optional files")
         sys.exit(1)
     
     # Add additional specification files if requested
