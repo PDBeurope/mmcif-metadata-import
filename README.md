@@ -2,7 +2,7 @@
 
 This tool imports metadata from mmCIF files into new metadata-only files or into existing models. It uses the gemmi library, with automatic method detection and method-specific CSV specification files.
 
-**Current version:** 0.5.13 — see [CHANGELOG](CHANGELOG.md) for release notes.
+**Current version:** 0.5.14 — see [CHANGELOG](CHANGELOG.md) for release notes.
 
 **Protein Data Bank in Europe (PDBe)** · [pdbe.org](https://www.ebi.ac.uk/pdbe)
 
@@ -173,7 +173,7 @@ When **`--macromolecules`** and **`--merge_to_file`** are both set, the **refere
 
 - **Rule codes in logs** (`ALIGN-0-NO-POLYMER-CHAINS`, `ALIGN-1-CONTENT-MISMATCH`, etc.) and what each check does: [`docs/macromolecule-safeguards.md`](docs/macromolecule-safeguards.md).
 
-**EM map-only merge target:** when the merge target is detected as **`EM_MAP_ONLY`**, macromolecule categories are copied without coordinate safeguards (`blind_copy_em_map_only`, exit **0**). **EM map-only reference** into a target that has **`_atom_site`** is blocked (exit **1**). See the matrix in [`docs/macromolecule-safeguards.md`](docs/macromolecule-safeguards.md).
+**EM map-only merge target:** when the merge target is detected as **`EM_MAP_ONLY`**, macromolecule categories are copied without coordinate safeguards (`blind_copy_em_map_only`, exit **0**), except **`_struct_ref` / `_struct_ref_seq` / `_struct_ref_seq_dif`**, which are omitted to avoid dictionary parent-category errors on map-only files. **EM map-only reference** into a target that has **`_atom_site`** is blocked (exit **1**). See the matrix in [`docs/macromolecule-safeguards.md`](docs/macromolecule-safeguards.md).
 
 ## Method Detection
 

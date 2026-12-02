@@ -36,6 +36,17 @@ MACROMOLECULE_CATEGORIES: Set[str] = frozenset(
     }
 )
 
+# ``_struct_ref_seq`` parents ``entity_poly_seq`` / ``pdbx_poly_seq_scheme``. Map-only
+# deposits often lack those parents, so blind-copying these categories yields dictionary
+# parent-category errors. Exclude them from EM map-only blind copy.
+MAP_ONLY_BLIND_COPY_EXCLUDED_CATEGORIES: Set[str] = frozenset(
+    {
+        "_struct_ref",
+        "_struct_ref_seq",
+        "_struct_ref_seq_dif",
+    }
+)
+
 POLYMER_ENTITY_TYPES: Set[str] = frozenset(
     {
         "polypeptide(L)",
@@ -1681,13 +1692,15 @@ def validate_macromolecule_merge(reference_block: gemmi.cif.Block, target_block:
     )
 
 
-def strip_macromolecule_categories(block: gemmi.cif.Block) -> gemmi.cif.Block:
-    """Return a new block without categories in MACROMOLECULE_CATEGORIES."""
+def strip_named_categories(
+    block: gemmi.cif.Block, categories: Set[str]
+) -> gemmi.cif.Block:
+    """Return a new block without any categories in ``categories``."""
     out = gemmi.cif.Block(block.name)
     for item in block:
         if item.pair is not None:
             cat = get_category_from_tag(item.pair[0])
-            if cat in MACROMOLECULE_CATEGORIES:
+            if cat in categories:
                 continue
             out.set_pair(item.pair[0], item.pair[1])
         elif item.loop is not None:
@@ -1695,10 +1708,22 @@ def strip_macromolecule_categories(block: gemmi.cif.Block) -> gemmi.cif.Block:
             if not loop.tags:
                 continue
             cat = get_category_from_tag(loop.tags[0])
-            if cat in MACROMOLECULE_CATEGORIES:
+            if cat in categories:
                 continue
             out.add_item(item)
     return out
+
+
+def strip_macromolecule_categories(block: gemmi.cif.Block) -> gemmi.cif.Block:
+    """Return a new block without categories in MACROMOLECULE_CATEGORIES."""
+    return strip_named_categories(block, MACROMOLECULE_CATEGORIES)
+
+
+def strip_map_only_blind_copy_excluded_categories(
+    block: gemmi.cif.Block,
+) -> gemmi.cif.Block:
+    """Drop ``_struct_ref*`` categories unsafe to blind-copy onto EM map-only targets."""
+    return strip_named_categories(block, MAP_ONLY_BLIND_COPY_EXCLUDED_CATEGORIES)
 
 
 def get_category_from_tag(item_name: str) -> str:

@@ -35,6 +35,8 @@ They apply only to the macromolecule category set from `MACROMOLECULES.csv`; the
 
 Map-only detection uses **`detect_method_from_input`** on the merge target / reference (`EM_MAP_ONLY` = WWPDB + EMDB, no PDB), not “missing `_atom_site`” alone.
 
+**Blind-copy exclusions:** `_struct_ref`, `_struct_ref_seq`, and `_struct_ref_seq_dif` are **not** copied onto EM map-only targets. `_struct_ref_seq` requires parent categories (`entity_poly_seq`, `pdbx_poly_seq_scheme`) that map-only deposits often lack; importing them produces dictionary parent-category errors. Other macromolecule categories (entity, source, EM assembly, etc.) are still blind-copied. Any pre-existing `_struct_ref*` on the map-only target are cleared when macromolecule categories are replaced.
+
 ---
 
 

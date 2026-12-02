@@ -20,8 +20,10 @@ import gemmi
 
 from polymer_safeguards import (
     MACROMOLECULE_CATEGORIES,
+    MAP_ONLY_BLIND_COPY_EXCLUDED_CATEGORIES,
     validate_macromolecule_merge,
     strip_macromolecule_categories,
+    strip_map_only_blind_copy_excluded_categories,
     macromolecule_spec_in_use,
     block_has_items,
     SafeguardResult,
@@ -1334,6 +1336,16 @@ def import_metadata(input_file, spec_files, output_file, merge_to_file=None, mer
                 print(safeguard_result.to_json_fragment())
             elif target_is_em_map_only(merge_to_file):
                 macromolecule_blind_copy = True
+                # Avoid dictionary parent-category errors: struct_ref_seq needs
+                # entity_poly_seq / pdbx_poly_seq_scheme, which map-only files often lack.
+                new_block = strip_map_only_blind_copy_excluded_categories(new_block)
+                imported_categories -= MAP_ONLY_BLIND_COPY_EXCLUDED_CATEGORIES
+                imported_items = {
+                    i
+                    for i in imported_items
+                    if get_category_from_item(i)
+                    not in MAP_ONLY_BLIND_COPY_EXCLUDED_CATEGORIES
+                }
                 safeguard_result = SafeguardResult(
                     True,
                     "blind_copy_em_map_only",
@@ -1344,7 +1356,8 @@ def import_metadata(input_file, spec_files, output_file, merge_to_file=None, mer
                 )
                 print(
                     "Macromolecule merge: blind copy for EM map-only target "
-                    "(polymer safeguards skipped; no _atom_site on target)."
+                    "(polymer safeguards skipped; no _atom_site on target; "
+                    "_struct_ref* omitted for dictionary validity)."
                 )
                 print(
                     json.dumps(
@@ -1354,7 +1367,14 @@ def import_metadata(input_file, spec_files, output_file, merge_to_file=None, mer
                             "target_method": tgt_method or "unknown",
                             "reference_method": ref_method or "unknown",
                             "failures": [],
-                            "note": "Polymer safeguards skipped: merge target has no _atom_site.",
+                            "excluded_categories": sorted(
+                                MAP_ONLY_BLIND_COPY_EXCLUDED_CATEGORIES
+                            ),
+                            "note": (
+                                "Polymer safeguards skipped: merge target has no "
+                                "_atom_site. _struct_ref / _struct_ref_seq / "
+                                "_struct_ref_seq_dif omitted (map-only dictionary parents)."
+                            ),
                         },
                         indent=2,
                     )
@@ -1568,7 +1588,8 @@ def import_metadata(input_file, spec_files, output_file, merge_to_file=None, mer
             )
         elif macromolecule_blind_copy:
             safeguard_log = (
-                "Macromolecule blind copy for EM map-only target.\n"
+                "Macromolecule blind copy for EM map-only target "
+                "(_struct_ref* omitted for dictionary validity).\n"
                 + safeguard_result.to_json_fragment()
             )
         elif macromolecule_partial:
