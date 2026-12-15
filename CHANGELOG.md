@@ -6,6 +6,19 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.5.15] - 2026-12-15
+
+### Fixed
+
+- **`--overwrite-existing`**: merge within a category instead of splitting it. Matching tags are replaced; other target pairs in that category are kept (e.g. `_struct_keywords.entry_id` is retained when importing keyword items); kept and imported pairs are written as one contiguous category. Loops in an imported category are still fully replaced by the import.
+- **Item exclusions under included categories**: `should_import=N` item rows are now honoured even when the parent category is included; partial loops keep only the included columns.
+
+### Changed
+
+- **Default merge is fill-missing union**: add imported tags that are missing on the target; **never** overwrite existing target values; rewrite touched categories contiguously (replaces the 0.5.8 “skip whole category if present” default). One-row loops are filled safely (target wins on shared tags). Same-length multi-row loops column-union (target cells win). When the import is a multi-row loop and the target has pairs / fewer rows, rows are matched by `.name` / `.id` / `.pdbx_ordinal` when possible (e.g. BUSTER stub + full `_software` table): matched rows column-union with target winning, unmatched import rows are appended. Use `--overwrite-existing` when replacement is intended.
+- **Fill-missing keep-target**: when an imported category adds no new tags, **all** existing target pairs in that category are preserved (not only the first pair).
+- **X-ray / EC**: exclude wavelength-related items from import (`_diffrn_radiation_wavelength.wavelength`, `_diffrn_radiation.wavelength_id` / `pdbx_wavelength` / `pdbx_wavelength_list`, `_diffrn_source.pdbx_wavelength` / `pdbx_wavelength_list`). **X-ray serial** still imports them.
+
 ## [0.5.14] - 2026-12-02
 
 ### Changed

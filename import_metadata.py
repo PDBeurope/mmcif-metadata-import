@@ -530,6 +530,21 @@ def should_include_item(item_name, included_items, excluded_items):
     return False
 
 
+def add_filtered_loop(dest_block, loop, included_tags):
+    """
+    Copy a gemmi loop into ``dest_block``, keeping only columns in ``included_tags``
+    (order preserved from the source loop).
+    """
+    included_set = set(included_tags)
+    tags = [tag for tag in loop.tags if tag in included_set]
+    if not tags:
+        return
+    new_loop = dest_block.init_loop('', tags)
+    tag_index = {tag: i for i, tag in enumerate(loop.tags)}
+    for row in range(loop.length()):
+        new_loop.add_row([loop[row, tag_index[tag]] for tag in tags])
+
+
 def collect_tags_from_metadata_block(metadata_block):
     """All mmCIF item tags (pair names and loop column names) present in a block."""
     tags = set()
@@ -542,11 +557,468 @@ def collect_tags_from_metadata_block(metadata_block):
     return tags
 
 
+def _import_categories_from_tags(import_tags):
+    """Category names implied by a set of mmCIF item tags."""
+    return {get_category_from_item(tag) for tag in import_tags}
+
+
+def _item_category(item):
+    """Category for a gemmi block item, or None if it has no tags."""
+    if item.pair is not None:
+        return get_category_from_item(item.pair[0])
+    if item.loop is not None and item.loop.tags:
+        return get_category_from_item(item.loop.tags[0])
+    return None
+
+
+def _loop_as_rows(loop):
+    """Return (tags, rows) for a gemmi loop."""
+    tags = list(loop.tags)
+    rows = []
+    for r in range(loop.length()):
+        rows.append([loop[r, c] for c in range(len(tags))])
+    return tags, rows
+
+
+def _category_target_state(target_block, category):
+    """
+    Snapshot one category on the target.
+
+    Returns dict with:
+      form: 'absent' | 'pairs' | 'loop'
+      values: tag -> value (pairs, or first loop row when length == 1)
+      loop_tags / loop_rows: set when form == 'loop'
+      multi_row: True when form == 'loop' and len(rows) > 1
+    """
+    values = {}
+    loop_tags = None
+    loop_rows = None
+    for item in target_block:
+        if item.pair is not None:
+            tag, val = item.pair
+            if get_category_from_item(tag) == category:
+                values[tag] = val
+        elif item.loop is not None and item.loop.tags:
+            tags = list(item.loop.tags)
+            if get_category_from_item(tags[0]) == category:
+                loop_tags, loop_rows = _loop_as_rows(item.loop)
+    if loop_tags is not None:
+        multi_row = len(loop_rows) > 1
+        if not multi_row and loop_rows:
+            values = {tag: loop_rows[0][i] for i, tag in enumerate(loop_tags)}
+        return {
+            "form": "loop",
+            "values": values,
+            "loop_tags": loop_tags,
+            "loop_rows": loop_rows,
+            "multi_row": multi_row,
+        }
+    if values:
+        return {
+            "form": "pairs",
+            "values": values,
+            "loop_tags": None,
+            "loop_rows": None,
+            "multi_row": False,
+        }
+    return {
+        "form": "absent",
+        "values": {},
+        "loop_tags": None,
+        "loop_rows": None,
+        "multi_row": False,
+    }
+
+
+def _category_import_state(metadata_block, category):
+    """Snapshot one category in the import metadata block (same shape as target state)."""
+    values = {}
+    loop_tags = None
+    loop_rows = None
+    items = []
+    for item in metadata_block:
+        cat = _item_category(item)
+        if cat != category:
+            continue
+        items.append(item)
+        if item.pair is not None:
+            values[item.pair[0]] = item.pair[1]
+        elif item.loop is not None and item.loop.tags:
+            loop_tags, loop_rows = _loop_as_rows(item.loop)
+    if loop_tags is not None:
+        multi_row = len(loop_rows) > 1
+        if not multi_row and loop_rows:
+            values = {tag: loop_rows[0][i] for i, tag in enumerate(loop_tags)}
+        return {
+            "form": "loop",
+            "values": values,
+            "loop_tags": loop_tags,
+            "loop_rows": loop_rows,
+            "multi_row": multi_row,
+            "items": items,
+        }
+    if values:
+        return {
+            "form": "pairs",
+            "values": values,
+            "loop_tags": None,
+            "loop_rows": None,
+            "multi_row": False,
+            "items": items,
+        }
+    return {
+        "form": "absent",
+        "values": {},
+        "loop_tags": None,
+        "loop_rows": None,
+        "multi_row": False,
+        "items": [],
+    }
+
+
+def _cif_token_key(value):
+    """Normalize a CIF token for equality checks (strip quotes/whitespace)."""
+    if value is None:
+        return ""
+    text = str(value).replace("\r\n", "\n").strip()
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in "'\"":
+        text = text[1:-1].strip()
+    return text
+
+
+def _row_match_key_tag(category, target_tags, import_tags):
+    """Prefer name / id / pdbx_ordinal when present on both sides."""
+    for suffix in ("name", "id", "pdbx_ordinal"):
+        tag = f"{category}.{suffix}"
+        if tag in target_tags and tag in import_tags:
+            return tag
+    return None
+
+
+def _union_loop_by_row_key(tgt_rows_as_dicts, imp_tags, imp_rows, category, skipped_items):
+    """
+    Union a multi-row import loop with target row dicts matched by name/id/ordinal.
+
+    Target values win on conflicts. Unmatched import rows are appended. Returns
+    (tags, rows) or None if no safe match key / no target row matches.
+    """
+    if not tgt_rows_as_dicts or not imp_tags or not imp_rows:
+        return None
+    target_tag_set = set()
+    for row in tgt_rows_as_dicts:
+        target_tag_set.update(row)
+    match_tag = _row_match_key_tag(category, target_tag_set, set(imp_tags))
+    if match_tag is None:
+        return None
+
+    imp_idx = {tag: i for i, tag in enumerate(imp_tags)}
+    tags = list(imp_tags)
+    for row in tgt_rows_as_dicts:
+        for tag in row:
+            if tag not in tags:
+                tags.append(tag)
+
+    # Index import rows by match key (first wins if duplicates)
+    imp_by_key = {}
+    for r, row in enumerate(imp_rows):
+        key = _cif_token_key(row[imp_idx[match_tag]])
+        if key and key not in {"?", "."} and key not in imp_by_key:
+            imp_by_key[key] = r
+
+    matched_import = set()
+    out_rows = []
+    any_match = False
+    for tgt_row in tgt_rows_as_dicts:
+        key = _cif_token_key(tgt_row.get(match_tag))
+        if key not in imp_by_key:
+            # Keep target-only row aligned to union tags
+            out_rows.append([tgt_row.get(tag, "?") for tag in tags])
+            continue
+        any_match = True
+        ri = imp_by_key[key]
+        matched_import.add(ri)
+        merged = {tag: imp_rows[ri][imp_idx[tag]] for tag in imp_tags}
+        for tag, value in tgt_row.items():
+            if tag in merged:
+                skipped_items.add(tag)
+            merged[tag] = value  # target wins
+        out_rows.append([merged.get(tag, "?") for tag in tags])
+
+    if not any_match:
+        return None
+
+    for r, row in enumerate(imp_rows):
+        if r in matched_import:
+            continue
+        out_rows.append([row[imp_idx[tag]] if tag in imp_idx else "?" for tag in tags])
+
+    return tags, out_rows
+
+
+def build_fill_missing_merged_block(target_block, metadata_block):
+    """
+    Build a merged block for default (fill-missing) merge mode.
+
+    Within each imported category:
+    - Existing target values are **kept** (never overwritten)
+    - Missing tags from the import are **added**
+    - The category is rewritten as **one contiguous group** (no second EOF cluster)
+    - When both sides are loops with the **same row count**, columns are unioned and
+      target cells win for shared tags
+    - When the import is a **multi-row loop** and the target has pairs / fewer rows,
+      rows are matched by ``.name`` / ``.id`` / ``.pdbx_ordinal`` when possible:
+      matched rows are column-unioned (target wins), unmatched import rows are appended
+    - Otherwise multi-row mismatches are left unchanged (import skipped)
+    """
+    import_tags = collect_tags_from_metadata_block(metadata_block)
+    import_categories = sorted(_import_categories_from_tags(import_tags))
+
+    # Plan per category: 'copy_import' | 'pairs' | 'loop_union' | 'keep_target'
+    plans = {}
+    pair_payloads = {}  # cat -> ordered [(tag, value)]
+    loop_payloads = {}  # cat -> (tags, rows)
+    skipped_categories = set()
+    skipped_items = set()
+
+    for cat in import_categories:
+        tgt = _category_target_state(target_block, cat)
+        imp = _category_import_state(metadata_block, cat)
+
+        if tgt["form"] == "absent":
+            plans[cat] = "copy_import"
+            continue
+
+        # Multi-row loop union when row counts match
+        if (
+            tgt["form"] == "loop"
+            and tgt["multi_row"]
+            and imp["form"] == "loop"
+            and imp["multi_row"]
+            and len(tgt["loop_rows"]) == len(imp["loop_rows"])
+        ):
+            tags = list(tgt["loop_tags"])
+            for tag in imp["loop_tags"]:
+                if tag not in tags:
+                    tags.append(tag)
+            tgt_idx = {t: i for i, t in enumerate(tgt["loop_tags"])}
+            imp_idx = {t: i for i, t in enumerate(imp["loop_tags"])}
+            rows = []
+            for r in range(len(tgt["loop_rows"])):
+                row = []
+                for tag in tags:
+                    if tag in tgt_idx:
+                        row.append(tgt["loop_rows"][r][tgt_idx[tag]])
+                        if tag in imp_idx:
+                            skipped_items.add(tag)
+                    else:
+                        row.append(imp["loop_rows"][r][imp_idx[tag]])
+                rows.append(row)
+            # If nothing new, keep target as-is
+            if set(tags) == set(tgt["loop_tags"]):
+                plans[cat] = "keep_target"
+                skipped_categories.add(cat)
+                for tag in imp["loop_tags"]:
+                    skipped_items.add(tag)
+            else:
+                plans[cat] = "loop_union"
+                loop_payloads[cat] = (tags, rows)
+                for tag in tgt["loop_tags"]:
+                    if tag in imp_idx:
+                        skipped_items.add(tag)
+            continue
+
+        # Target pairs / one-row (or multi-row with different length): try key-matched
+        # union against a multi-row import loop (e.g. BUSTER stub + full software table).
+        if imp["form"] == "loop" and imp["multi_row"]:
+            if tgt["form"] == "loop" and tgt["multi_row"]:
+                tgt_dicts = [
+                    {tag: row[i] for i, tag in enumerate(tgt["loop_tags"])}
+                    for row in tgt["loop_rows"]
+                ]
+            elif tgt["values"]:
+                tgt_dicts = [dict(tgt["values"])]
+            else:
+                tgt_dicts = []
+            keyed = _union_loop_by_row_key(
+                tgt_dicts, imp["loop_tags"], imp["loop_rows"], cat, skipped_items
+            )
+            if keyed is not None:
+                plans[cat] = "loop_union"
+                loop_payloads[cat] = keyed
+                continue
+            plans[cat] = "keep_target"
+            skipped_categories.add(cat)
+            for tag in imp["loop_tags"] or []:
+                skipped_items.add(tag)
+            continue
+
+        if tgt["multi_row"]:
+            # Cannot safely fill a multi-row loop from pairs / mismatched loops
+            plans[cat] = "keep_target"
+            skipped_categories.add(cat)
+            for tag in imp["values"]:
+                skipped_items.add(tag)
+            if imp["loop_tags"]:
+                for tag in imp["loop_tags"]:
+                    skipped_items.add(tag)
+            continue
+
+        # Target is pairs or a single-row loop; import is pairs / one-row
+        merged = dict(imp["values"])
+        merged.update(tgt["values"])  # target wins
+        added = [tag for tag in imp["values"] if tag not in tgt["values"]]
+        for tag in imp["values"]:
+            if tag in tgt["values"]:
+                skipped_items.add(tag)
+
+        if not added:
+            plans[cat] = "keep_target"
+            skipped_categories.add(cat)
+            continue
+
+        ordered_tags = list(tgt["values"].keys())
+        for tag in imp["values"]:
+            if tag not in ordered_tags:
+                ordered_tags.append(tag)
+        pair_payloads[cat] = [(tag, merged[tag]) for tag in ordered_tags]
+        plans[cat] = "pairs"
+
+    merged = gemmi.cif.Block(target_block.name)
+    emitted = set()
+
+    def emit_category(cat):
+        if cat in emitted:
+            return
+        emitted.add(cat)
+        plan = plans.get(cat)
+        if plan == "pairs":
+            for tag, value in pair_payloads[cat]:
+                merged.set_pair(tag, value)
+        elif plan == "loop_union":
+            tags, rows = loop_payloads[cat]
+            new_loop = merged.init_loop("", tags)
+            for row in rows:
+                new_loop.add_row(row)
+        elif plan == "copy_import":
+            for item in _category_import_state(metadata_block, cat)["items"]:
+                merged.add_item(item)
+        # keep_target: emitted by copying original target item below
+
+    for item in target_block:
+        cat = _item_category(item)
+        if cat is not None and cat in plans:
+            plan = plans[cat]
+            if plan == "keep_target":
+                # Copy every target pair/loop for this category (not just the first).
+                if item.pair is not None:
+                    merged.set_pair(item.pair[0], item.pair[1])
+                elif item.loop is not None:
+                    merged.add_item(item)
+                emitted.add(cat)
+                continue
+            if plan in {"pairs", "loop_union", "copy_import"}:
+                emit_category(cat)
+                continue
+        if item.pair is not None:
+            merged.set_pair(item.pair[0], item.pair[1])
+        elif item.loop is not None:
+            merged.add_item(item)
+
+    for cat in import_categories:
+        if cat not in emitted:
+            emit_category(cat)
+
+    return merged, skipped_categories, skipped_items
+
+
+def build_overwrite_merged_block(target_block, metadata_block):
+    """
+    Build a merged block for ``overwrite_existing`` mode.
+
+    Within each imported category:
+    - Target **pairs** whose tags are not in the import are **kept**
+    - Target pairs/loop columns that match import tags are **replaced**
+    - Target **loops** in an imported category are removed (replaced by the import)
+    - Kept pairs and imported items are written as **one contiguous category**
+      (at the first occurrence of that category on the target, or appended if new)
+    """
+    import_tags = collect_tags_from_metadata_block(metadata_block)
+    import_categories = _import_categories_from_tags(import_tags)
+
+    import_items_by_cat = {}
+    for item in metadata_block:
+        cat = _item_category(item)
+        if cat is None:
+            continue
+        import_items_by_cat.setdefault(cat, []).append(item)
+
+    preserved_pairs = {}
+    overwritten_items = set()
+
+    for item in target_block:
+        if item.pair is not None:
+            tag, value = item.pair
+            cat = get_category_from_item(tag)
+            if cat not in import_categories:
+                continue
+            if tag in import_tags:
+                overwritten_items.add(tag)
+            else:
+                preserved_pairs.setdefault(cat, []).append((tag, value))
+        elif item.loop is not None:
+            tags = list(item.loop.tags)
+            cat = get_category_from_item(tags[0]) if tags else None
+            if cat in import_categories or any(tag in import_tags for tag in tags):
+                for tag in tags:
+                    overwritten_items.add(tag)
+
+    merged = gemmi.cif.Block(target_block.name)
+    emitted_import_cats = set()
+
+    def emit_merged_category(cat):
+        if cat in emitted_import_cats:
+            return
+        emitted_import_cats.add(cat)
+        for tag, value in preserved_pairs.get(cat, []):
+            merged.set_pair(tag, value)
+        for item in import_items_by_cat.get(cat, []):
+            merged.add_item(item)
+
+    for item in target_block:
+        cat = _item_category(item)
+        if item.pair is not None:
+            if cat in import_categories:
+                emit_merged_category(cat)
+                continue
+            merged.set_pair(item.pair[0], item.pair[1])
+        elif item.loop is not None:
+            if cat in import_categories or any(tag in import_tags for tag in item.loop.tags):
+                if cat is not None:
+                    emit_merged_category(cat)
+                continue
+            merged.add_item(item)
+
+    for cat in import_items_by_cat:
+        if cat not in emitted_import_cats:
+            emit_merged_category(cat)
+
+    overwritten_categories = {get_category_from_item(t) for t in overwritten_items}
+    for cat in preserved_pairs:
+        if cat in import_items_by_cat:
+            overwritten_categories.add(cat)
+    return merged, overwritten_categories, overwritten_items
+
+
 def remove_conflicting_items_from_target(target_block, import_tags):
     """
-    Copy target_block, omitting any pair or loop that would conflict with imported tags.
-    A loop is omitted if any of its columns appear in import_tags.
+    Copy target_block, omitting pairs/loops that conflict with imported tags.
+
+    Pair conflict is tag-level (exact tag in ``import_tags``). Loop conflict is
+    category-level when the loop's category is imported, or when any loop column
+    is in ``import_tags``. Prefer ``build_overwrite_merged_block`` for overwrite
+    merges so preserved pairs stay contiguous with imported items.
     """
+    import_categories = _import_categories_from_tags(import_tags)
     out = gemmi.cif.Block(target_block.name)
     for item in target_block:
         if item.pair is not None:
@@ -554,7 +1026,8 @@ def remove_conflicting_items_from_target(target_block, import_tags):
                 continue
             out.set_pair(item.pair[0], item.pair[1])
         elif item.loop is not None:
-            if any(tag in import_tags for tag in item.loop.tags):
+            cat = _item_category(item)
+            if cat in import_categories or any(tag in import_tags for tag in item.loop.tags):
                 continue
             out.add_item(item)
     return out
@@ -591,14 +1064,23 @@ def overwritten_categories_from_target(target_block, categories):
 
 
 def overwritten_tags_from_target(target_block, import_tags):
-    """Tags (and derived categories) in the target that are replaced when import_tags are merged."""
+    """
+    Tags (and derived categories) in the target that are replaced on overwrite.
+
+    Pair tags are listed only when the exact tag is imported (other pairs in the
+    same category are preserved). Loops in an imported category are listed in full.
+    """
+    import_categories = _import_categories_from_tags(import_tags)
     overwritten_items = set()
     for item in target_block:
         if item.pair is not None:
             if item.pair[0] in import_tags:
                 overwritten_items.add(item.pair[0])
         elif item.loop is not None:
-            if any(tag in import_tags for tag in item.loop.tags):
+            loop_category = _item_category(item)
+            if (loop_category in import_categories) or any(
+                tag in import_tags for tag in item.loop.tags
+            ):
                 for tag in item.loop.tags:
                     overwritten_items.add(tag)
     overwritten_categories = {get_category_from_item(t) for t in overwritten_items}
@@ -732,9 +1214,16 @@ def merge_metadata_to_file(
 ):
     """
     Merge imported metadata into the first data block of a target file.
-    By default, skips categories/items that already exist in the target file (text splice).
-    If overwrite_existing is True, removes conflicting pairs/loops from the target first,
-    then appends all imported metadata and writes the full document via gemmi.
+
+    By default (**fill-missing union**): add imported tags that are absent on the
+    target; never overwrite existing target values; rewrite touched categories
+    contiguously. Multi-row loops are left unchanged when a safe column-union is
+    not possible (logged as skipped).
+
+    If overwrite_existing is True, matching tags (and loops in imported categories)
+    are replaced, other target pairs in those categories are kept, and each affected
+    category is written contiguously.
+
     If overwrite_macromolecule_categories is True (and overwrite_existing is False), removes
     only MACROMOLECULE_CATEGORIES from the target before a gemmi merge (used after content-aligned
     chain remapping so bare target polymer rows are replaced without a global overwrite).
@@ -833,14 +1322,9 @@ def merge_metadata_to_file(
             )
 
         if overwrite_existing:
-            import_tags = collect_tags_from_metadata_block(metadata_block)
-            overwritten_categories, overwritten_items = overwritten_tags_from_target(target_block, import_tags)
-            stripped = remove_conflicting_items_from_target(target_block, import_tags)
-            merged_block = gemmi.cif.Block(target_block.name)
-            for item in stripped:
-                merged_block.add_item(item)
-            for item in metadata_block:
-                merged_block.add_item(item)
+            merged_block, overwritten_categories, overwritten_items = build_overwrite_merged_block(
+                target_block, metadata_block
+            )
             out_doc = gemmi.cif.Document()
             out_doc.add_copied_block(merged_block)
             for bi in range(1, len(target_doc)):
@@ -848,123 +1332,20 @@ def merge_metadata_to_file(
             out_doc.write_file(output_file)
             print(f"Successfully merged metadata into: {output_file} (overwrite existing)")
             return MergeMetadataResult(True, set(), set(), overwritten_categories, overwritten_items)
-        
-        # Track what categories and items already exist in target file
-        existing_categories = set()
-        existing_items = set()
-        
-        for item in target_block:
-            if item.pair is not None:
-                item_name = item.pair[0]
-                category = get_category_from_item(item_name)
-                existing_items.add(item_name)
-                existing_categories.add(category)
-            elif item.loop is not None:
-                for tag in item.loop.tags:
-                    category = get_category_from_item(tag)
-                    existing_items.add(tag)
-                    existing_categories.add(category)
-        
-        # Filter metadata_block to exclude items/categories that already exist
-        filtered_metadata_block = gemmi.cif.Block(metadata_block.name)
-        already_present_categories = set()
-        already_present_items = set()
-        
-        for item in metadata_block:
-            if item.pair is not None:
-                item_name = item.pair[0]
-                category = get_category_from_item(item_name)
 
-                # Default merge: if the category exists on the target (pairs or loop),
-                # skip all incoming items in that category — do not append missing pairs.
-                if category in existing_categories or item_name in existing_items:
-                    already_present_items.add(item_name)
-                    already_present_categories.add(category)
-                    continue
-
-                filtered_metadata_block.set_pair(item.pair[0], item.pair[1])
-
-            elif item.loop is not None:
-                loop = item.loop
-                loop_tags = [tag for tag in loop.tags]
-                loop_category = get_category_from_item(loop_tags[0])
-                if loop_category in existing_categories or any(
-                    tag in existing_items for tag in loop_tags
-                ):
-                    # Category present in any form (loop or frame pairs), or loop tags
-                    # overlap — skip the whole loop (no partial column splice).
-                    for tag in loop_tags:
-                        already_present_items.add(tag)
-                        already_present_categories.add(get_category_from_item(tag))
-                    continue
-                filtered_metadata_block.add_item(item)
-        
-        # Write the filtered metadata block to a temporary string
-        metadata_doc = gemmi.cif.Document()
-        metadata_doc.add_copied_block(filtered_metadata_block)
-        metadata_text = metadata_doc.as_string()
-        
-        # Read the target file as text
-        with open(merge_to_file, 'r', encoding='utf-8') as f:
-            target_lines = f.readlines()
+        # Default: fill-missing union (never overwrite target values)
+        merged_block, skipped_categories, skipped_items = build_fill_missing_merged_block(
+            target_block, metadata_block
+        )
+        out_doc = gemmi.cif.Document()
+        out_doc.add_copied_block(merged_block)
+        for bi in range(1, len(target_doc)):
+            out_doc.add_copied_block(target_doc[bi])
+        out_doc.write_file(output_file)
+        print(f"Successfully merged metadata into: {output_file} (fill-missing union)")
+        return MergeMetadataResult(True, skipped_categories, skipped_items, set(), set())
     except Exception as e:
         print(f"Error reading files: {e}")
-        return MergeMetadataResult(False, set(), set(), set(), set())
-    
-    # Find where the first data block ends (before the second "data_" line)
-    first_data_block_end = None
-    data_block_count = 0
-    
-    for i, line in enumerate(target_lines):
-        if line.strip().startswith('data_'):
-            data_block_count += 1
-            if data_block_count == 2:
-                # Found the second data block - insert before this line
-                first_data_block_end = i
-                break
-    
-    # If no second data block found, insert at the end of the file
-    if first_data_block_end is None:
-        first_data_block_end = len(target_lines)
-    
-    # Extract metadata content (skip the first "data_" line and any leading whitespace)
-    metadata_lines = metadata_text.split('\n')
-    # Find the first "data_" line in metadata
-    metadata_start = 0
-    for i, line in enumerate(metadata_lines):
-        if line.strip().startswith('data_'):
-            metadata_start = i + 1
-            break
-    
-    # Get the actual metadata content (everything after the data_ line)
-    metadata_content = '\n'.join(metadata_lines[metadata_start:])
-    # Remove trailing newlines but keep the content
-    metadata_content = metadata_content.rstrip()
-    
-    # Build the merged content
-    # Take everything up to (but not including) the second data block
-    merged_lines = target_lines[:first_data_block_end]
-    
-    # Add a newline if the last line doesn't end with one
-    if merged_lines and not merged_lines[-1].endswith('\n'):
-        merged_lines[-1] = merged_lines[-1] + '\n'
-    
-    # Add the metadata content
-    if metadata_content:
-        merged_lines.append(metadata_content)
-        merged_lines.append('\n')
-    
-    # Add the rest of the file (second data block and beyond)
-    merged_lines.extend(target_lines[first_data_block_end:])
-    
-    # Write the merged content to the output file
-    try:
-        with open(output_file, 'w', encoding='utf-8') as f:
-            f.writelines(merged_lines)
-        print(f"Successfully merged metadata into: {output_file}")
-        return MergeMetadataResult(True, already_present_categories, already_present_items, set(), set())
-    except Exception as e:
-        print(f"Error writing merged file {output_file}: {e}")
         return MergeMetadataResult(False, set(), set(), set(), set())
 
 
@@ -1071,7 +1452,10 @@ def write_log_file(log_file, input_file, spec_files, requested_categories, reque
                 f.write("-" * 80 + "\n")
                 f.write("CATEGORIES NOT IMPORTED\n")
                 f.write("-" * 80 + "\n\n")
-                f.write("The following categories were not imported because they already exist in the target file:\n")
+                f.write(
+                    "The following categories were not imported (already complete on the "
+                    "target, or unsafe to fill-missing — e.g. multi-row loop):\n"
+                )
                 for category in sorted(not_imported_categories):
                     f.write(f"  - {category}\n")
                 f.write("\n")
@@ -1080,7 +1464,10 @@ def write_log_file(log_file, input_file, spec_files, requested_categories, reque
                 f.write("-" * 80 + "\n")
                 f.write("ITEMS NOT IMPORTED\n")
                 f.write("-" * 80 + "\n\n")
-                f.write("The following items were not imported because they already exist in the target file:\n")
+                f.write(
+                    "The following items were not imported because they already exist on "
+                    "the target (fill-missing keeps the target value):\n"
+                )
                 for item in sorted(not_imported_items):
                     f.write(f"  - {item}\n")
                 f.write("\n")
@@ -1228,8 +1615,10 @@ def import_metadata(input_file, spec_files, output_file, merge_to_file=None, mer
             # Check if this category should be included/excluded
             if category in excluded_categories:
                 continue  # Skip this item
+            elif item_name in excluded_items:
+                continue  # Explicit item exclusion (even if category is included)
             elif category in included_categories:
-                # Include entire category, so include this item
+                # Include entire category (minus excluded items above)
                 new_block.set_pair(item.pair[0], item.pair[1])
                 imported_categories.add(category)
                 imported_items.add(item_name)
@@ -1260,8 +1649,9 @@ def import_metadata(input_file, spec_files, output_file, merge_to_file=None, mer
                 # Check if this category should be included/excluded
                 if category in excluded_categories:
                     continue  # Skip this tag
+                elif tag in excluded_items:
+                    continue  # Explicit item exclusion (even if category is included)
                 elif category in included_categories:
-                    # Include entire category, so include this tag
                     included_tags.append(tag)
                     imported_categories.add(category)
                     imported_items.add(tag)
@@ -1271,12 +1661,12 @@ def import_metadata(input_file, spec_files, output_file, merge_to_file=None, mer
                         included_tags.append(tag)
                         imported_items.add(tag)
             
-            # If we have included tags, copy the entire loop (simpler approach)
+            # Copy only the included columns (full loop if none were excluded)
             if included_tags:
-                # For now, include the entire loop if any tag should be included
-                # This is a simplified approach - in a more sophisticated version,
-                # we would filter the loop data
-                new_block.add_item(item)
+                if len(included_tags) == len(loop_tags):
+                    new_block.add_item(item)
+                else:
+                    add_filtered_loop(new_block, loop, included_tags)
                 has_items = True
     
     if not has_items:
@@ -1687,7 +2077,7 @@ def main():
     parser.add_argument(
         "--overwrite-existing",
         action="store_true",
-        help="When merging, replace pairs/loops in the merge target that conflict with imported tags (default: skip existing)",
+        help="When merging, replace matching tags in the merge target and keep other pairs in those categories (default: fill-missing union, never overwrite)",
     )
     parser.add_argument("--log", action="store_true", help="Generate a log file with detailed import information (automatically named based on output file)")
     parser.add_argument(

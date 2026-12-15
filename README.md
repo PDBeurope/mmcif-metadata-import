@@ -2,7 +2,7 @@
 
 This tool imports metadata from mmCIF files into new metadata-only files or into existing models. It uses the gemmi library, with automatic method detection and method-specific CSV specification files.
 
-**Current version:** 0.5.14 — see [CHANGELOG](CHANGELOG.md) for release notes.
+**Current version:** 0.5.15 — see [CHANGELOG](CHANGELOG.md) for release notes.
 
 **Protein Data Bank in Europe (PDBe)** · [pdbe.org](https://www.ebi.ac.uk/pdbe)
 
@@ -68,7 +68,7 @@ mmcif-metadata-import <input_file> [--xray] [--xray_serial] [--ec] [--em] [--nmr
 - `--keywords`: Optional flag to include keyword categories from specs/KEYWORDS.csv
 - `-o, --output`: Optional output file name (default: `[input_name]_metadata.cif`)
 - `--merge_to_file`: Optional file path to merge imported metadata into (instead of creating a new file). Metadata will be added to the first data block of the target file. The output file will be named `<originalname>_merged_with_<inputfilename>` in the same directory as the target file.
-- `--overwrite-existing`: Optional; only valid with `--merge_to_file`. Remove conflicting pairs and loops from the merge target’s first data block, then insert imported metadata (default without this flag: skip tags that already exist in the target).
+- `--overwrite-existing`: Optional; only valid with `--merge_to_file`. Replace matching tags in the merge target; keep other target pairs in the same category; write each affected category contiguously (default without this flag: fill-missing union — add absent tags only, never overwrite).
 - `--log`: Optional flag to generate a log file with detailed information about the import process. The log file is automatically named based on the output file (same name with `.log` extension) and placed in the same directory as the output file.
 
 **Note**: At least one specification file must be provided.
@@ -83,8 +83,8 @@ mmcif-metadata-import <input_file> [--xray] [--xray_serial] [--ec] [--em] [--nmr
 
 **Merge Mode**: When `--merge_to_file` is provided, the imported metadata will be merged into the first data block of the specified file. A new file will be created with the name pattern `<originalname>_merged_with_<inputfilename>` (e.g., if merging `target.cif` with metadata from `input.cif`, the output will be `target_merged_with_input.cif`). The original target file is not modified.
 
-- **Default**: Metadata items are appended at the end of the first data block (text splice). Categories and items that already exist in the target are **not** copied; the log lists them as **Categories not imported** / **Items not imported**.
-- **With `--overwrite-existing`**: Conflicting pairs and any loop that shares a column with the import are removed from the target’s first block, then all imported metadata for the request is added; the merged file is written with gemmi (first block rebuilt; further `data_` blocks are copied). The log lists **CATEGORIES OVERWRITTEN** / **ITEMS OVERWRITTEN** instead of “not imported” for those tags.
+- **Default (fill-missing union)**: Imported tags that are **absent** on the target are added; existing target values are **never** overwritten. Touched categories are rewritten as one contiguous group (no second cluster at EOF). One-row loops (e.g. a BUSTER `_diffrn` stub) are filled as pairs with the target winning on shared tags. Multi-row import loops can be keyed onto a target stub/partial table by `.name` / `.id` / `.pdbx_ordinal` (e.g. keep BUSTER `date` from the target and append autoPROC/STARANISO rows from the reference). When no safe key match exists, multi-row categories are left unchanged and listed under **Categories not imported**. Overlapping tags that already exist are listed under **Items not imported**.
+- **With `--overwrite-existing`**: Matching tags are replaced; other target pairs in those categories are kept; loops in an imported category are replaced by the import; each affected category is written as one contiguous group. The merged file is written with gemmi (first block rebuilt; further `data_` blocks are copied). The log lists **CATEGORIES OVERWRITTEN** / **ITEMS OVERWRITTEN** for tags that were replaced.
 
 If `--merge_to_file` is not provided, a new metadata file will be created as specified by `-o/--output`.
 
@@ -193,9 +193,9 @@ All specification CSV files live in the `specs/` subdirectory of the repository,
 The script uses simplified method-specific CSV files:
 
 ### Method-Specific Files:
-- `specs/XRAY.csv` - X-ray crystallography specific categories
-- `specs/XRAY_SERIAL.csv` - X-ray serial specific categories
-- `specs/EC.csv` - Electron crystallography (same categories as XRAY.csv, plus `_pdbx_exptl_subtype`, `_pdbx_exptl_crystal_process`, `_pdbx_exptl_crystal_cryo_treatment`, `_pdbx_diffrn_ed`; missing categories on the reference are logged as not found, not errors)
+- `specs/XRAY.csv` - X-ray crystallography specific categories. Wavelength-related items are excluded (`_diffrn_radiation_wavelength.wavelength`; `_diffrn_radiation.wavelength_id` / `pdbx_wavelength` / `pdbx_wavelength_list`; `_diffrn_source.pdbx_wavelength` / `pdbx_wavelength_list`) so merge does not overwrite crystal-specific wavelength from the target.
+- `specs/XRAY_SERIAL.csv` - X-ray serial specific categories (still imports the wavelength items above)
+- `specs/EC.csv` - Electron crystallography (same categories and wavelength exclusions as XRAY.csv, plus `_pdbx_exptl_subtype`, `_pdbx_exptl_crystal_process`, `_pdbx_exptl_crystal_cryo_treatment`, `_pdbx_diffrn_ed`; missing categories on the reference are logged as not found, not errors)
 - `specs/EM.csv` - Electron microscopy specific categories  
 - `specs/NMR.csv` - Nuclear magnetic resonance specific categories
 
@@ -307,7 +307,7 @@ The log file contains:
 - **Imported Categories and Items**: Lists all categories and items that were successfully imported
 - **Categories Not Found**: Lists categories that were requested but not found in the input file
 - **Items Not Found**: Lists items that were requested but not found in the input file
-- **Categories Not Imported** (merge mode only, default behavior): Categories skipped because they already exist in the target file
+- **Categories Not Imported** (merge mode only, default behavior): Categories left unchanged (already complete on the target, or unsafe to fill-missing such as a multi-row loop)
 - **Items Not Imported** (merge mode only, default behavior): Items skipped for the same reason
 - **Categories Overwritten** / **Items Overwritten** (merge mode with `--overwrite-existing`): Tags removed from the target and replaced by the import
 - **Summary**: Provides counts of requested vs imported categories/items, skipped specifications, categories/items not found, and (for merge mode) categories/items not imported or overwritten

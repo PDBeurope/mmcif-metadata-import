@@ -2,7 +2,13 @@ category,item,should_import,type
 _diffrn,,Y,category
 _diffrn_detector,,Y,category
 _diffrn_radiation,,Y,category
+_diffrn_radiation,wavelength_id,N,item
+_diffrn_radiation,pdbx_wavelength,N,item
+_diffrn_radiation,pdbx_wavelength_list,N,item
 _diffrn_radiation_wavelength,,Y,category
+_diffrn_radiation_wavelength,wavelength,N,item
 _diffrn_source,,Y,category
+_diffrn_source,pdbx_wavelength,N,item
+_diffrn_source,pdbx_wavelength_list,N,item
 _pdbx_initial_refinement_model,,Y,category
 _software,,Y,category
